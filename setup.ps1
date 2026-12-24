@@ -69,7 +69,7 @@ if (-not $sqliteReady) {
 
     Copy-Item $headerFile.FullName "lib/sqlite3.h" -Force
     $objFile = Join-Path $tmp "sqlite3.o"
-    & gcc -c $sourceFile.FullName -o $objFile
+    & gcc -c -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 $sourceFile.FullName -o $objFile
     if ($LASTEXITCODE -ne 0) {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
         Write-Host "ERROR: Failed to compile sqlite3.c." -ForegroundColor Red
