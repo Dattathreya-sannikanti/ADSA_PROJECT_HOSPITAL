@@ -8,7 +8,6 @@
 </head>
 <body>
     <div class="app-shell">
-        <!-- Mobile top bar (shown only under 920px) -->
         <header class="mobile-bar">
             <button type="button" id="mobileMenuBtn" class="icon-btn" aria-label="Open navigation">
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -21,7 +20,6 @@
 
         <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
 
-        <!-- Left Navigation Sidebar -->
         <aside id="sidebar" class="sidebar" aria-label="Primary navigation">
             <div class="sidebar-brand">
                 <div class="brand-mark" aria-hidden="true">
@@ -102,30 +100,22 @@
             </div>
         </aside>
 
-        <!-- Main Content Workspace -->
         <main class="main-area">
             <div class="workspace-inner">
-                <!-- Shared feedback banner visible across every page -->
                 <div id="statusBanner" class="status-banner hidden" role="status" aria-live="polite">
                     <span id="statusMessage"></span>
                     <button type="button" id="dismissStatusBtn" class="banner-close" aria-label="Dismiss">&times;</button>
                 </div>
 
-                <!-- Shared autocomplete suggestions populated from backend -->
                 <datalist id="patientIdOptions"></datalist>
 
-                <!-- ================= PAGE 1: OVERVIEW ================= -->
+                <!-- PAGE 1: OVERVIEW (Read-only status summary) -->
                 <section id="overviewPage" class="page-view active">
                     <header class="page-header">
                         <div>
                             <div class="breadcrumb">Operations / Overview</div>
                             <h1>Desk Overview</h1>
-                            <p class="page-subtitle">Live snapshot of waiting queues, triage load, and recent DSA operations.</p>
-                        </div>
-                        <div class="page-actions">
-                            <button type="button" id="ovReloadBtn" class="btn btn-secondary">Refresh</button>
-                            <button type="button" id="ovNewPatientBtn" class="btn btn-secondary">+ Register Patient</button>
-                            <button type="button" id="ovServeJumpBtn" class="btn btn-primary">Go to Triage &rarr;</button>
+                            <p class="page-subtitle">Read-only summary of current waiting counts and triage balance. Use the sidebar to manage records.</p>
                         </div>
                     </header>
 
@@ -155,10 +145,7 @@
                                 <span class="tag tag-neutral">EmergencyHeap &rarr; PatientQueue</span>
                             </div>
                             <div id="ovNextBox" class="next-box empty">No patients waiting in either queue.</div>
-                            <div class="btn-row">
-                                <button type="button" id="ovNextServeBtn" class="btn btn-primary">Open Serve Desk</button>
-                                <button type="button" id="ovQuickEnqueueBtn" class="btn btn-secondary">Add to Queue</button>
-                            </div>
+                            <p class="card-note">Serve, enqueue, escalate, or cancel entries on the <strong>Queues &amp; Triage</strong> page.</p>
                         </div>
 
                         <div class="card">
@@ -175,118 +162,57 @@
                             <div id="ovDistText" class="dist-legend">No active waiting entries yet.</div>
                         </div>
                     </div>
-
-                    <div class="two-col">
-                        <div class="card">
-                            <div class="card-header">
-                                <h2>Emergency Preview <span class="header-sub">(Top 5)</span></h2>
-                                <button type="button" class="link-btn" data-jump-page="queuesPage" data-jump-target="emergencyQueueCard">View all &rarr;</button>
-                            </div>
-                            <div class="table-wrap">
-                                <table>
-                                    <thead>
-                                        <tr>
-                                            <th>Priority</th>
-                                            <th>Patient</th>
-                                            <th>Ticket</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="ovEmergencyBody">
-                                        <tr><td colspan="3" class="empty-cell">No emergency patients waiting.</td></tr>
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
-
-                        <div class="card">
-                            <div class="card-header">
-                                <h2>Normal Preview <span class="header-sub">(Next 5)</span></h2>
-                                <button type="button" class="link-btn" data-jump-page="queuesPage" data-jump-target="normalQueueCard">View all &rarr;</button>
-                            </div>
-                            <div class="table-wrap">
-                                <table>
-                                    <thead>
-                                        <tr>
-                                            <th>Position</th>
-                                            <th>Patient</th>
-                                            <th>Ticket</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="ovNormalBody">
-                                        <tr><td colspan="3" class="empty-cell">No normal patients waiting.</td></tr>
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="card">
-                        <div class="card-header">
-                            <h2>Recent DSA Activity</h2>
-                            <button type="button" class="link-btn" data-jump-page="activityPage">Open full log &rarr;</button>
-                        </div>
-                        <ul id="ovActivityList" class="activity-list">
-                            <li class="activity-empty">Actions you perform will appear here with the DSA used.</li>
-                        </ul>
-                    </div>
                 </section>
 
-                <!-- ================= PAGE 2: QUEUES & TRIAGE ================= -->
+                <!-- PAGE 2: QUEUES & TRIAGE (Single place for all queue actions) -->
                 <section id="queuesPage" class="page-view">
                     <header class="page-header">
                         <div>
                             <div class="breadcrumb">Operations / Queues &amp; Triage</div>
                             <h1>Queues &amp; Triage</h1>
-                            <p class="page-subtitle">Manage priority emergency Min-Heap triage and normal FIFO waiting lines.</p>
-                        </div>
-                        <div class="page-actions">
-                            <button type="button" id="qRefreshBtn" class="btn btn-secondary">Refresh</button>
-                            <button type="button" id="qAddNormalBtn" class="btn btn-secondary">+ Normal Entry</button>
-                            <button type="button" id="qAddEmergencyBtn" class="btn btn-primary">+ Emergency Entry</button>
+                            <p class="page-subtitle">Serve the highest-urgency patient, enqueue new visits, update priority, or cancel waiting entries.</p>
                         </div>
                     </header>
 
-                    <div class="subnav-bar" aria-label="Jump to section">
-                        <button type="button" class="subnav-pill" data-scroll="nextServeCard">Next Patient</button>
-                        <button type="button" class="subnav-pill" data-scroll="enqueueCard">Add to Queue</button>
-                        <button type="button" class="subnav-pill" data-scroll="emergencyQueueCard">Emergency Queue</button>
-                        <button type="button" class="subnav-pill" data-scroll="normalQueueCard">Normal Queue</button>
-                    </div>
-
-                    <div class="two-col">
-                        <div id="nextServeCard" class="card">
+                    <div class="two-col equal-height">
+                        <div class="card card-flex">
                             <div class="card-header">
-                                <h2>Next Patient to Serve</h2>
-                                <span class="tag tag-neutral">EmergencyHeap &rarr; PatientQueue</span>
+                                <h2>Serve Next Patient</h2>
+                                <span class="tag tag-neutral">Emergency First</span>
                             </div>
                             <div id="nextPatientBox" class="next-box empty">
                                 No patients waiting in either queue.
                             </div>
-                            <form id="serveForm" class="stack-form">
+                            <div id="serveFormAlert" class="form-alert hidden" role="alert" aria-live="assertive"></div>
+                            <form id="serveForm" class="stack-form form-grow" novalidate>
                                 <div class="field">
-                                    <label for="serveDiagnosis">Diagnosis Note <span class="hint">(optional, saved to visit)</span></label>
-                                    <input type="text" id="serveDiagnosis" placeholder="e.g., Viral fever, rest advised">
+                                    <label for="serveDiagnosis">Diagnosis Note <span class="hint">(optional)</span></label>
+                                    <input type="text" id="serveDiagnosis" placeholder="e.g., Viral fever, rest advised" autocomplete="off">
+                                    <span id="serveDiagnosisError" class="field-error" aria-live="polite"></span>
                                 </div>
                                 <div class="chip-row" aria-label="Quick diagnosis notes">
+                                    <span class="chip-label">Quick fill:</span>
                                     <button type="button" class="chip-btn" data-diagnosis="Viral fever, rest advised">Viral fever</button>
                                     <button type="button" class="chip-btn" data-diagnosis="Under observation">Observation</button>
-                                    <button type="button" class="chip-btn" data-diagnosis="First aid given, stable">First aid given</button>
-                                    <button type="button" class="chip-btn" data-diagnosis="Referred to specialist">Referred to specialist</button>
+                                    <button type="button" class="chip-btn" data-diagnosis="First aid given, stable">First aid</button>
+                                    <button type="button" class="chip-btn" data-diagnosis="Referred to specialist">Specialist</button>
                                 </div>
-                                <button type="submit" id="serveNextBtn" class="btn btn-primary btn-block">Serve Next Patient</button>
+                                <button type="submit" id="serveNextBtn" class="btn btn-primary btn-block form-bottom-btn">Serve Next Patient</button>
                             </form>
                         </div>
 
-                        <div id="enqueueCard" class="card">
+                        <div class="card card-flex">
                             <div class="card-header">
                                 <h2>Add Patient to Queue</h2>
-                                <span class="tag tag-neutral">Atomic Visit + Queue</span>
+                                <span class="tag tag-neutral">Creates Visit Entry</span>
                             </div>
-                            <form id="enqueueForm" class="stack-form">
+                            <div id="enqueueFormAlert" class="form-alert hidden" role="alert" aria-live="assertive"></div>
+                            <form id="enqueueForm" class="stack-form form-grow" novalidate>
                                 <div class="field-row">
                                     <div class="field">
-                                        <label for="queuePatientId">Patient ID <span class="req">*</span> <span class="hint">(e.g., P101)</span></label>
-                                        <input type="text" id="queuePatientId" list="patientIdOptions" placeholder="P101" required>
+                                        <label for="queuePatientId">Patient ID <span class="req">*</span></label>
+                                        <input type="text" id="queuePatientId" list="patientIdOptions" placeholder="P101" autocomplete="off">
+                                        <span id="queuePatientIdError" class="field-error" aria-live="polite"></span>
                                     </div>
                                     <div class="field">
                                         <label for="queueType">Queue Type</label>
@@ -305,19 +231,23 @@
                                         <option value="4">P4 &mdash; Low</option>
                                         <option value="5">P5 &mdash; Minor (Lowest urgency)</option>
                                     </select>
+                                    <span id="queuePriorityError" class="field-error" aria-live="polite"></span>
                                 </div>
                                 <div class="field">
-                                    <label for="queueSymptoms">Symptoms <span class="req">*</span> <span class="hint">(e.g., Fever, Chest pain)</span></label>
-                                    <input type="text" id="queueSymptoms" placeholder="Describe main symptoms" required>
+                                    <label for="queueSymptoms">Symptoms <span class="req">*</span></label>
+                                    <input type="text" id="queueSymptoms" placeholder="Describe main symptoms" autocomplete="off">
+                                    <span id="queueSymptomsError" class="field-error" aria-live="polite"></span>
                                 </div>
-                                <button type="submit" class="btn btn-primary btn-block">Add to Queue</button>
+                                <button type="submit" class="btn btn-primary btn-block form-bottom-btn">Add to Queue</button>
                             </form>
                         </div>
                     </div>
 
-                    <div id="emergencyQueueCard" class="card">
+                    <div class="card">
                         <div class="card-header">
-                            <h2>Emergency Queue <span class="header-sub">(Min-Heap Order)</span></h2>
+                            <div>
+                                <h2>Emergency Queue <span class="header-sub">(Min-Heap Order &middot; P1 Critical to P5 Minor)</span></h2>
+                            </div>
                             <div id="emergencyFilterRow" class="filter-chips" aria-label="Filter by priority">
                                 <button type="button" class="filter-chip active" data-prio="ALL">All</button>
                                 <button type="button" class="filter-chip" data-prio="1">P1</button>
@@ -327,23 +257,16 @@
                                 <button type="button" class="filter-chip" data-prio="5">P5</button>
                             </div>
                         </div>
-                        <div class="legend-row" aria-label="Priority scale legend">
-                            <span class="legend-item"><span class="badge badge-p1">P1</span> Critical</span>
-                            <span class="legend-item"><span class="badge badge-p2">P2</span> Severe</span>
-                            <span class="legend-item"><span class="badge badge-p3">P3</span> Moderate</span>
-                            <span class="legend-item"><span class="badge badge-p4">P4</span> Low</span>
-                            <span class="legend-item"><span class="badge badge-p5">P5</span> Minor</span>
-                        </div>
                         <div class="table-wrap">
                             <table>
                                 <thead>
                                     <tr>
                                         <th>#</th>
-                                        <th>Queue ID</th>
+                                        <th>Ticket</th>
                                         <th>Priority</th>
                                         <th>Patient</th>
                                         <th>Enqueued At</th>
-                                        <th>Priority / Action</th>
+                                        <th>Action</th>
                                     </tr>
                                 </thead>
                                 <tbody id="emergencyQueueBody">
@@ -353,17 +276,16 @@
                         </div>
                     </div>
 
-                    <div id="normalQueueCard" class="card">
+                    <div class="card">
                         <div class="card-header">
-                            <h2>Normal Queue <span class="header-sub">(FIFO Order)</span></h2>
-                            <span class="tag tag-normal">First In, First Out</span>
+                            <h2>Normal Queue <span class="header-sub">(FIFO Order &middot; First In, First Out)</span></h2>
                         </div>
                         <div class="table-wrap">
                             <table>
                                 <thead>
                                     <tr>
                                         <th>#</th>
-                                        <th>Queue ID</th>
+                                        <th>Ticket</th>
                                         <th>Patient</th>
                                         <th>Enqueued At</th>
                                         <th>Escalate / Cancel</th>
@@ -377,102 +299,82 @@
                     </div>
                 </section>
 
-                <!-- ================= PAGE 3: PATIENTS ================= -->
+                <!-- PAGE 3: PATIENTS (Single form + single directory with O(1) lookup) -->
                 <section id="patientsPage" class="page-view">
                     <header class="page-header">
                         <div>
                             <div class="breadcrumb">Records / Patients</div>
                             <h1>Patients</h1>
-                            <p class="page-subtitle">Register, update, remove, and perform O(1) Hash Table lookups by Patient ID.</p>
-                        </div>
-                        <div class="page-actions">
-                            <button type="button" id="pRefreshBtn" class="btn btn-secondary">Refresh</button>
-                            <button type="button" id="pSearchJumpBtn" class="btn btn-secondary">O(1) Search</button>
-                            <button type="button" id="pNewBtn" class="btn btn-primary">+ New Patient</button>
+                            <p class="page-subtitle">Register, edit, delete, or look up patient records by ID via the Hash Table.</p>
                         </div>
                     </header>
 
-                    <div class="subnav-bar" aria-label="Jump to section">
-                        <button type="button" class="subnav-pill" data-scroll="patientFormCard">Register / Edit</button>
-                        <button type="button" class="subnav-pill" data-scroll="searchCard">Hash Table Lookup</button>
-                        <button type="button" class="subnav-pill" data-scroll="directoryCard">Patient Directory</button>
-                    </div>
-
-                    <div class="two-col">
-                        <div id="patientFormCard" class="card">
-                            <div class="card-header">
-                                <h2 id="patientFormTitle">Register Patient</h2>
-                                <span class="tag tag-neutral">HashTable</span>
-                            </div>
-                            <form id="patientForm" class="stack-form">
-                                <div class="field-row">
-                                    <div class="field">
-                                        <label for="pId">Patient ID <span class="req">*</span> <span class="hint">(e.g., P101)</span></label>
-                                        <input type="text" id="pId" placeholder="P101" required>
-                                    </div>
-                                    <div class="field">
-                                        <label for="pAge">Age <span class="req">*</span> <span class="hint">(0-130)</span></label>
-                                        <input type="number" id="pAge" min="0" max="130" placeholder="28" required>
-                                    </div>
+                    <div class="card">
+                        <div class="card-header">
+                            <h2 id="patientFormTitle">Register Patient</h2>
+                            <span class="tag tag-neutral">HashTable</span>
+                        </div>
+                        <div id="patientFormAlert" class="form-alert hidden" role="alert" aria-live="assertive"></div>
+                        <form id="patientForm" class="stack-form" novalidate>
+                            <div class="field-row-3">
+                                <div class="field">
+                                    <label for="pId">Patient ID <span class="req">*</span> <span class="hint">(e.g., P101)</span></label>
+                                    <input type="text" id="pId" placeholder="P101" autocomplete="off">
+                                    <span id="pIdError" class="field-error" aria-live="polite"></span>
                                 </div>
                                 <div class="field">
                                     <label for="pName">Full Name <span class="req">*</span> <span class="hint">(letters only)</span></label>
-                                    <input type="text" id="pName" placeholder="Asha Rao" required>
+                                    <input type="text" id="pName" placeholder="Asha Rao" autocomplete="off">
+                                    <span id="pNameError" class="field-error" aria-live="polite"></span>
                                 </div>
-                                <div class="field-row">
-                                    <div class="field">
-                                        <label for="pGender">Gender <span class="req">*</span> <span class="hint">(M / F / O)</span></label>
-                                        <select id="pGender" required>
-                                            <option value="">Select...</option>
-                                            <option value="M">M - Male</option>
-                                            <option value="F">F - Female</option>
-                                            <option value="O">O - Other</option>
-                                        </select>
-                                    </div>
-                                    <div class="field">
-                                        <label for="pPhone">Phone <span class="req">*</span> <span class="hint">(10 digits)</span></label>
-                                        <input type="text" id="pPhone" maxlength="10" placeholder="9876543210" required>
-                                    </div>
+                                <div class="field">
+                                    <label for="pAge">Age <span class="req">*</span> <span class="hint">(0-130)</span></label>
+                                    <input type="text" id="pAge" inputmode="numeric" placeholder="28" autocomplete="off">
+                                    <span id="pAgeError" class="field-error" aria-live="polite"></span>
+                                </div>
+                            </div>
+                            <div class="field-row-3">
+                                <div class="field">
+                                    <label for="pGender">Gender <span class="req">*</span></label>
+                                    <select id="pGender">
+                                        <option value="">Select...</option>
+                                        <option value="M">M - Male</option>
+                                        <option value="F">F - Female</option>
+                                        <option value="O">O - Other</option>
+                                    </select>
+                                    <span id="pGenderError" class="field-error" aria-live="polite"></span>
+                                </div>
+                                <div class="field">
+                                    <label for="pPhone">Phone <span class="req">*</span> <span class="hint">(10 digits)</span></label>
+                                    <input type="text" id="pPhone" inputmode="numeric" placeholder="9876543210" autocomplete="off">
+                                    <span id="pPhoneError" class="field-error" aria-live="polite"></span>
                                 </div>
                                 <div class="field">
                                     <label for="pAddress">Address <span class="hint">(optional)</span></label>
-                                    <input type="text" id="pAddress" placeholder="12 MG Road">
+                                    <input type="text" id="pAddress" placeholder="12 MG Road" autocomplete="off">
+                                    <span id="pAddressError" class="field-error" aria-live="polite"></span>
                                 </div>
-                                <div class="btn-row">
-                                    <button type="submit" id="patientSubmitBtn" class="btn btn-primary">Register Patient</button>
-                                    <button type="button" id="patientCancelEditBtn" class="btn btn-secondary hidden">Cancel Edit</button>
-                                </div>
-                            </form>
-                        </div>
-
-                        <div id="searchCard" class="card">
-                            <div class="card-header">
-                                <h2>Search Patient by ID</h2>
-                                <span class="tag tag-neutral">HashTable &middot; O(1) Avg</span>
                             </div>
-                            <form id="searchForm" class="inline-form">
-                                <input type="text" id="searchPatientId" list="patientIdOptions" placeholder="Patient ID (e.g., P101)" required>
-                                <button type="submit" class="btn btn-primary">Search</button>
-                            </form>
-                            <div id="searchResultBox" class="search-box empty">
-                                Enter a Patient ID above to look up a record directly from the Hash Table.
+                            <div class="btn-row">
+                                <button type="submit" id="patientSubmitBtn" class="btn btn-primary">Register Patient</button>
+                                <button type="button" id="patientCancelEditBtn" class="btn btn-secondary hidden">Cancel Edit</button>
                             </div>
-                        </div>
+                        </form>
                     </div>
 
-                    <div id="directoryCard" class="card">
+                    <div class="card">
                         <div class="card-header">
-                            <h2>Patient Directory <span class="header-sub" id="directoryShownCount"></span></h2>
-                            <div class="toolbar-inline">
-                                <select id="directoryGenderFilter" class="filter-select" aria-label="Filter by gender">
-                                    <option value="ALL">All Genders</option>
-                                    <option value="Male">Male</option>
-                                    <option value="Female">Female</option>
-                                    <option value="Other">Other</option>
-                                </select>
-                                <input type="text" id="directoryFilter" class="filter-input" placeholder="Filter by ID, name, or phone">
-                            </div>
+                            <h2>Patient Directory <span class="header-sub" id="directoryMeta"></span></h2>
+                            <form id="directorySearchForm" class="inline-search" novalidate>
+                                <div class="search-input-wrap">
+                                    <input type="text" id="directorySearchId" list="patientIdOptions" placeholder="Exact Patient ID (O(1) lookup)" autocomplete="off">
+                                    <span id="directorySearchIdError" class="field-error" aria-live="polite"></span>
+                                </div>
+                                <button type="submit" id="directorySearchBtn" class="btn btn-primary btn-small">Find</button>
+                                <button type="button" id="directoryShowAllBtn" class="btn btn-secondary btn-small hidden">Show All</button>
+                            </form>
                         </div>
+                        <div id="directoryAlert" class="form-alert hidden" role="alert" aria-live="assertive"></div>
                         <div class="table-wrap">
                             <table>
                                 <thead>
@@ -483,8 +385,8 @@
                                         <th>Gender</th>
                                         <th>Phone</th>
                                         <th>Address</th>
-                                        <th>Created At</th>
-                                        <th>Actions</th>
+                                        <th>Registered</th>
+                                        <th>Action</th>
                                     </tr>
                                 </thead>
                                 <tbody id="patientsTableBody">
@@ -495,27 +397,30 @@
                     </div>
                 </section>
 
-                <!-- ================= PAGE 4: VISIT HISTORY ================= -->
+                <!-- PAGE 4: VISIT HISTORY (Single place to view & print visits) -->
                 <section id="historyPage" class="page-view">
                     <header class="page-header">
                         <div>
                             <div class="breadcrumb">Records / Visit History</div>
                             <h1>Visit History</h1>
-                            <p class="page-subtitle">Chronological visit records retrieved via custom Singly Linked List traversal.</p>
+                            <p class="page-subtitle">View and print chronological visits retrieved from the custom Singly Linked List.</p>
                         </div>
                         <div class="page-actions no-print">
-                            <button type="button" id="hBackPatientsBtn" class="btn btn-secondary">All Patients</button>
                             <button type="button" id="hPrintBtn" class="btn btn-primary">Print Report</button>
                         </div>
                     </header>
 
                     <div class="card">
                         <div class="card-header">
-                            <h2>Lookup Patient Visits</h2>
+                            <h2>Patient Visits</h2>
                             <span class="tag tag-neutral">VisitList &middot; O(n)</span>
                         </div>
-                        <form id="historyForm" class="inline-form no-print">
-                            <input type="text" id="historyPatientId" list="patientIdOptions" placeholder="Patient ID (e.g., P101)" required>
+                        <div id="historyFormAlert" class="form-alert hidden" role="alert" aria-live="assertive"></div>
+                        <form id="historyForm" class="inline-form no-print" novalidate>
+                            <div class="field inline-field">
+                                <input type="text" id="historyPatientId" list="patientIdOptions" placeholder="Patient ID (e.g., P101)" autocomplete="off">
+                                <span id="historyPatientIdError" class="field-error" aria-live="polite"></span>
+                            </div>
                             <button type="submit" class="btn btn-primary">Load History</button>
                         </form>
                         <div id="historyPatientInfo" class="history-info hidden"></div>
@@ -547,34 +452,33 @@
                                     </tr>
                                 </thead>
                                 <tbody id="historyTableBody">
-                                    <tr><td colspan="5" class="empty-cell">Search a Patient ID to view chronological visits.</td></tr>
+                                    <tr><td colspan="5" class="empty-cell">Enter a Patient ID to view chronological visits.</td></tr>
                                 </tbody>
                             </table>
                         </div>
                     </div>
                 </section>
 
-                <!-- ================= PAGE 5: DSA ACTIVITY & REFERENCE ================= -->
+                <!-- PAGE 5: DSA ACTIVITY (Single place for backend trace & Big-O reference) -->
                 <section id="activityPage" class="page-view">
                     <header class="page-header">
                         <div>
                             <div class="breadcrumb">System / DSA Activity</div>
                             <h1>DSA Activity &amp; Complexity</h1>
-                            <p class="page-subtitle">Session log showing which custom data structure handled each request, plus complexity notes.</p>
+                            <p class="page-subtitle">Trace of backend data structure calls this session, plus time complexity notes.</p>
                         </div>
                         <div class="page-actions">
-                            <button type="button" id="aReloadBtn" class="btn btn-secondary">Reload from DB</button>
-                            <button type="button" id="aClearLogBtn" class="btn btn-danger">Clear Log</button>
+                            <button type="button" id="aClearLogBtn" class="btn btn-secondary">Clear Log</button>
                         </div>
                     </header>
 
                     <div class="card">
                         <div class="card-header">
-                            <h2>Session Action Log <span class="header-sub">(Last 30 actions)</span></h2>
+                            <h2>Session Action Log <span class="header-sub">(Last 30 backend requests)</span></h2>
                             <span class="tag tag-neutral">Live Backend Trace</span>
                         </div>
                         <ul id="activityFullList" class="activity-list">
-                            <li class="activity-empty">Actions you perform will appear here with the DSA used.</li>
+                            <li class="activity-empty">Backend DSA actions you perform will appear here.</li>
                         </ul>
                     </div>
 
@@ -633,7 +537,6 @@
         </main>
     </div>
 
-    <!-- Flat confirmation modal -->
     <div id="confirmModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
         <div class="modal-card">
             <h3 id="confirmTitle">Confirm Action</h3>

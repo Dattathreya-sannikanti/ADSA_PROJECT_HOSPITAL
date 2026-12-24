@@ -1,9 +1,10 @@
 "use strict";
 
-// Client state kept simple; every change still runs through the C++ backend.
+// Client state; every accepted change runs through the C++ backend and SQLite.
 let editingPatientId = null;
 let allPatients = [];
 let patientsById = {};
+let activeLookupPatient = null;
 let cachedQueues = null;
 let emergencyFilter = "ALL";
 let activityLog = [];
@@ -11,9 +12,7 @@ let confirmAction = null;
 
 // Safe DOM helpers (textContent prevents accidental HTML injection).
 function clearElement(el) {
-    while (el.firstChild) {
-        el.removeChild(el.firstChild);
-    }
+    while (el.firstChild) el.removeChild(el.firstChild);
 }
 
 function makeCell(text, className) {
@@ -57,18 +56,6 @@ function makePrioritySelect(defaultValue) {
     return select;
 }
 
-function makePatientLinkButton(entry) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "link-btn";
-    btn.textContent = entry.patientName + " (" + entry.patientId + ")";
-    btn.title = "View visit history for " + entry.patientId;
-    btn.addEventListener("click", function () {
-        openVisitHistory(entry.patientId);
-    });
-    return btn;
-}
-
 function genderCodeFromStored(storedGender) {
     if (storedGender === "Male") return "M";
     if (storedGender === "Female") return "F";
@@ -91,14 +78,179 @@ function setConnectionState(online) {
     document.getElementById("serverStatusText").textContent = online ? "Connected" : "Offline";
 }
 
-// Sidebar drawer helpers (mobile)
+// ---------- Inline Alerts & Validation ----------
+function setFormAlert(alertId, message) {
+    const box = document.getElementById(alertId);
+    if (!box) return;
+    if (!message) {
+        box.textContent = "";
+        box.className = "form-alert hidden";
+        return;
+    }
+    box.textContent = message;
+    box.className = "form-alert";
+}
+
+function setFieldError(fieldId, message) {
+    const input = document.getElementById(fieldId);
+    const errEl = document.getElementById(fieldId + "Error");
+    if (input) {
+        input.classList.toggle("field-invalid", Boolean(message));
+        if (message) input.setAttribute("aria-invalid", "true");
+        else input.removeAttribute("aria-invalid");
+    }
+    if (errEl) {
+        errEl.textContent = message || "";
+        errEl.classList.toggle("visible", Boolean(message));
+    }
+}
+
+function clearFormErrors(alertId, fieldIds) {
+    setFormAlert(alertId, "");
+    fieldIds.forEach(function (id) { setFieldError(id, ""); });
+}
+
+function focusField(fieldId) {
+    const el = document.getElementById(fieldId);
+    if (!el) return;
+    el.focus();
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function validatePatientId(raw, checkDuplicate) {
+    const val = raw.trim();
+    if (!val) return "Patient ID is required (e.g., P101).";
+    if (/\s/.test(val)) return "Patient ID cannot contain spaces.";
+    if (val.length > 32) {
+        return "Patient ID must be 32 characters or fewer (currently " + val.length + ").";
+    }
+    if (!/^[A-Za-z0-9_-]+$/.test(val)) {
+        return "Only letters, digits, hyphens (-), or underscores (_) allowed.";
+    }
+    if (checkDuplicate && !editingPatientId && patientsById[val.toUpperCase()]) {
+        return "Patient ID " + val.toUpperCase() + " already exists. Use another ID or click Edit below.";
+    }
+    return "";
+}
+
+function validateAge(raw) {
+    const val = raw.trim();
+    if (!val) return "Age is required (0 to 130).";
+    if (!/^\d+$/.test(val)) {
+        return "Whole numbers only (no letters, decimals, or minus signs).";
+    }
+    const num = Number(val);
+    if (num < 0 || num > 130) {
+        return "Age must be between 0 and 130 (entered " + val + ").";
+    }
+    return "";
+}
+
+function validateName(raw) {
+    const val = raw.trim();
+    if (!val) return "Full name is required.";
+    if (!/^[A-Za-z .'-]+$/.test(val)) {
+        return "Letters only (spaces, dots, hyphens, or apostrophes allowed).";
+    }
+    if (!/[A-Za-z]/.test(val)) return "Name must contain at least one letter.";
+    return "";
+}
+
+function validateGender(raw) {
+    if (raw !== "M" && raw !== "F" && raw !== "O") return "Please select a gender.";
+    return "";
+}
+
+function validatePhone(raw) {
+    const val = raw.trim();
+    if (!val) return "Phone number is required (10 digits).";
+    if (/\D/.test(val)) return "Digits only (0-9). Remove letters, spaces, or symbols.";
+    if (val.length !== 10) {
+        return "Phone number must be exactly 10 digits (currently " + val.length + ").";
+    }
+    return "";
+}
+
+function validateSymptoms(raw) {
+    if (!raw.trim()) return "Symptoms are required.";
+    return "";
+}
+
+function validatePriority(raw) {
+    if (!/^[1-5]$/.test(String(raw).trim())) return "Priority must be between 1 and 5.";
+    return "";
+}
+
+function clearAlertIfNoFieldErrors(changedFieldId) {
+    const groups = [
+        { alert: "patientFormAlert", fields: ["pId", "pName", "pAge", "pGender", "pPhone", "pAddress"] },
+        { alert: "enqueueFormAlert", fields: ["queuePatientId", "queuePriority", "queueSymptoms"] },
+        { alert: "directoryAlert", fields: ["directorySearchId"] },
+        { alert: "historyFormAlert", fields: ["historyPatientId"] }
+    ];
+    groups.forEach(function (group) {
+        if (group.fields.indexOf(changedFieldId) === -1) return;
+        const anyInvalid = group.fields.some(function (id) {
+            const node = document.getElementById(id);
+            return node && node.getAttribute("aria-invalid") === "true";
+        });
+        if (!anyInvalid) setFormAlert(group.alert, "");
+    });
+}
+
+function bindLiveValidation(fieldId, fullCheck, earlyCheck) {
+    const el = document.getElementById(fieldId);
+    if (!el) return;
+
+    el.addEventListener("input", function () {
+        if (el.disabled) return;
+        const alreadyInvalid = el.getAttribute("aria-invalid") === "true";
+        const msg = alreadyInvalid ? fullCheck(el.value) : (earlyCheck ? earlyCheck(el.value) : "");
+        setFieldError(fieldId, msg);
+        if (!msg && alreadyInvalid) clearAlertIfNoFieldErrors(fieldId);
+    });
+
+    el.addEventListener("blur", function () {
+        if (el.disabled) return;
+        if (el.value.trim() !== "" || el.getAttribute("aria-invalid") === "true") {
+            setFieldError(fieldId, fullCheck(el.value));
+        }
+    });
+}
+
+function routeServerErrorToPatientField(message) {
+    const m = message.toLowerCase();
+    if (m.indexOf("phone") !== -1) return "pPhone";
+    if (m.indexOf("name") !== -1) return "pName";
+    if (m.indexOf("age") !== -1) return "pAge";
+    if (m.indexOf("gender") !== -1) return "pGender";
+    if (m.indexOf("address") !== -1) return "pAddress";
+    if (m.indexOf("patient id") !== -1 || m.indexOf("already exists") !== -1 ||
+        m.indexOf("duplicate") !== -1 || m.indexOf("not found") !== -1) {
+        return "pId";
+    }
+    return "";
+}
+
+function routeServerErrorToQueueField(message) {
+    const m = message.toLowerCase();
+    if (m.indexOf("symptom") !== -1) return "queueSymptoms";
+    if (m.indexOf("priority") !== -1) return "queuePriority";
+    if (m.indexOf("patient") !== -1 || m.indexOf("id") !== -1 ||
+        m.indexOf("already waiting") !== -1 || m.indexOf("duplicate") !== -1 ||
+        m.indexOf("not found") !== -1) {
+        return "queuePatientId";
+    }
+    return "";
+}
+
+// ---------- Sidebar & Navigation ----------
 function setSidebarOpen(open) {
     document.getElementById("sidebar").classList.toggle("open", open);
     document.getElementById("sidebarBackdrop").classList.toggle("hidden", !open);
 }
 
-// Page navigation
-function navigateTo(pageId, scrollTargetId) {
+function navigateTo(pageId) {
     document.querySelectorAll(".nav-item").forEach(function (btn) {
         const isActive = btn.dataset.page === pageId;
         btn.classList.toggle("active", isActive);
@@ -115,38 +267,10 @@ function navigateTo(pageId, scrollTargetId) {
     });
 
     setSidebarOpen(false);
-
-    if (scrollTargetId) {
-        setTimeout(function () {
-            const el = document.getElementById(scrollTargetId);
-            if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
-        }, 40);
-    } else {
-        window.scrollTo({ top: 0, behavior: "auto" });
-    }
+    window.scrollTo({ top: 0, behavior: "auto" });
 
     if (pageId === "patientsPage") loadPatients();
     if (pageId === "queuesPage" || pageId === "overviewPage") loadQueues();
-}
-
-function openVisitHistory(patientId) {
-    document.getElementById("historyPatientId").value = patientId;
-    navigateTo("historyPage");
-    loadVisitHistory(patientId);
-}
-
-function prefillQueueForm(patientId, preferredType) {
-    if (patientId) document.getElementById("queuePatientId").value = patientId;
-    if (preferredType) {
-        const typeSelect = document.getElementById("queueType");
-        typeSelect.value = preferredType;
-        document.getElementById("priorityField").classList.toggle("hidden", preferredType !== "EMERGENCY");
-    }
-    navigateTo("queuesPage", "enqueueCard");
-    setTimeout(function () {
-        if (patientId) document.getElementById("queueSymptoms").focus();
-        else document.getElementById("queuePatientId").focus();
-    }, 80);
 }
 
 // Confirmation modal
@@ -163,18 +287,21 @@ function closeConfirmModal() {
     document.getElementById("confirmModal").classList.add("hidden");
 }
 
-// Activity log rendering (shared between Overview top-6 and DSA Activity full 30)
-function fillActivityList(container, items) {
-    clearElement(container);
-    if (items.length === 0) {
+// Activity log (strictly backend DSA requests)
+function renderActivityLog() {
+    document.getElementById("navActivityCount").textContent = String(activityLog.length);
+    const list = document.getElementById("activityFullList");
+    clearElement(list);
+
+    if (activityLog.length === 0) {
         const li = document.createElement("li");
         li.className = "activity-empty";
-        li.textContent = "Actions you perform will appear here with the DSA used.";
-        container.appendChild(li);
+        li.textContent = "Backend DSA actions you perform will appear here.";
+        list.appendChild(li);
         return;
     }
 
-    items.forEach(function (item) {
+    activityLog.forEach(function (item) {
         const li = document.createElement("li");
         li.className = "activity-item";
 
@@ -202,40 +329,31 @@ function fillActivityList(container, items) {
 
         li.appendChild(left);
         li.appendChild(right);
-        container.appendChild(li);
+        list.appendChild(li);
     });
 }
 
-function renderActivityLogs() {
-    document.getElementById("navActivityCount").textContent = String(activityLog.length);
-    fillActivityList(document.getElementById("ovActivityList"), activityLog.slice(0, 6));
-    fillActivityList(document.getElementById("activityFullList"), activityLog);
+function recordDsaEvent(message, type, dsaUsed) {
+    if (dsaUsed) document.getElementById("lastDsaBadge").textContent = dsaUsed;
+    activityLog.unshift({
+        message: message,
+        type: type,
+        dsaUsed: dsaUsed || "",
+        time: formatNowTime()
+    });
+    if (activityLog.length > 30) activityLog.pop();
+    renderActivityLog();
 }
 
-function showStatus(message, type, dsaUsed, recordInLog) {
+function showBanner(message, type, dsaUsed) {
     const banner = document.getElementById("statusBanner");
     const msgEl = document.getElementById("statusMessage");
-    const dsaBadge = document.getElementById("lastDsaBadge");
-
     banner.className = "status-banner " + type;
+    banner.setAttribute("role", type === "error" ? "alert" : "status");
     msgEl.textContent = dsaUsed ? message + " [DSA: " + dsaUsed + "]" : message;
-    if (dsaUsed) {
-        dsaBadge.textContent = dsaUsed;
-    }
-
-    if (recordInLog !== false) {
-        activityLog.unshift({
-            message: message,
-            type: type,
-            dsaUsed: dsaUsed || "",
-            time: formatNowTime()
-        });
-        if (activityLog.length > 30) activityLog.pop();
-        renderActivityLogs();
-    }
 }
 
-function hideStatus() {
+function hideBanner() {
     document.getElementById("statusBanner").classList.add("hidden");
 }
 
@@ -268,7 +386,7 @@ function updatePatientSuggestions() {
     });
 }
 
-// Shared Next Patient card builder
+// ---------- Overview & Queues Rendering ----------
 function populateNextPatientBox(box, data) {
     clearElement(box);
     if (!data || !data.hasNext || !data.nextPatient) {
@@ -306,7 +424,6 @@ function populateNextPatientBox(box, data) {
     box.appendChild(meta);
 }
 
-// Overview rendering
 function renderOverview(data) {
     const emergency = data.emergency || [];
     const normal = data.normal || [];
@@ -321,9 +438,7 @@ function renderOverview(data) {
     document.getElementById("ovDistTotalTag").textContent = total + " waiting";
 
     populateNextPatientBox(document.getElementById("ovNextBox"), data);
-    document.getElementById("ovNextServeBtn").disabled = !data.hasNext;
 
-    // Distribution bar counts
     let p1 = 0;
     let p23 = 0;
     let p45 = 0;
@@ -345,13 +460,12 @@ function renderOverview(data) {
     if (total === 0) {
         distText.textContent = "No active waiting entries yet.";
     } else {
-        const parts = [
+        [
             { label: "P1 Critical: " + p1, color: "#c53030" },
             { label: "P2-P3 Moderate: " + p23, color: "#c27803" },
             { label: "P4-P5 Low: " + p45, color: "#64748b" },
             { label: "Normal: " + normCount, color: "#1d5b8c" }
-        ];
-        parts.forEach(function (part) {
+        ].forEach(function (part) {
             const span = document.createElement("span");
             span.className = "dist-key";
             const swatch = document.createElement("span");
@@ -362,48 +476,8 @@ function renderOverview(data) {
             distText.appendChild(span);
         });
     }
-
-    // Emergency top 5 preview
-    const ovEmBody = document.getElementById("ovEmergencyBody");
-    clearElement(ovEmBody);
-    const emPreview = emergency.slice(0, 5);
-    if (emPreview.length === 0) {
-        ovEmBody.appendChild(makeEmptyRow(3, "No emergency patients waiting."));
-    } else {
-        emPreview.forEach(function (entry) {
-            const tr = document.createElement("tr");
-            tr.className = "row-p" + entry.priority;
-            const prioCell = document.createElement("td");
-            prioCell.appendChild(makePriorityBadge("EMERGENCY", entry.priority));
-            tr.appendChild(prioCell);
-            const pCell = document.createElement("td");
-            pCell.appendChild(makePatientLinkButton(entry));
-            tr.appendChild(pCell);
-            tr.appendChild(makeCell("#" + entry.queueId, "mono"));
-            ovEmBody.appendChild(tr);
-        });
-    }
-
-    // Normal top 5 preview
-    const ovNormBody = document.getElementById("ovNormalBody");
-    clearElement(ovNormBody);
-    const normPreview = normal.slice(0, 5);
-    if (normPreview.length === 0) {
-        ovNormBody.appendChild(makeEmptyRow(3, "No normal patients waiting."));
-    } else {
-        normPreview.forEach(function (entry, idx) {
-            const tr = document.createElement("tr");
-            tr.appendChild(makeCell(String(idx + 1), "mono"));
-            const pCell = document.createElement("td");
-            pCell.appendChild(makePatientLinkButton(entry));
-            tr.appendChild(pCell);
-            tr.appendChild(makeCell("#" + entry.queueId, "mono"));
-            ovNormBody.appendChild(tr);
-        });
-    }
 }
 
-// Queues page rendering
 function renderEmergencyQueue(entries) {
     const tbody = document.getElementById("emergencyQueueBody");
     clearElement(tbody);
@@ -418,14 +492,13 @@ function renderEmergencyQueue(entries) {
         : entries.filter(function (entry) { return String(entry.priority) === emergencyFilter; });
 
     if (filtered.length === 0) {
-        tbody.appendChild(makeEmptyRow(6, "No waiting emergency patients at priority P" + emergencyFilter + "."));
+        tbody.appendChild(makeEmptyRow(6, "No emergency patients at priority P" + emergencyFilter + "."));
         return;
     }
 
     filtered.forEach(function (entry, index) {
         const tr = document.createElement("tr");
         tr.className = "row-p" + entry.priority;
-
         tr.appendChild(makeCell(String(index + 1), "mono"));
         tr.appendChild(makeCell("#" + entry.queueId, "mono"));
 
@@ -433,10 +506,7 @@ function renderEmergencyQueue(entries) {
         prioCell.appendChild(makePriorityBadge("EMERGENCY", entry.priority));
         tr.appendChild(prioCell);
 
-        const patientCell = document.createElement("td");
-        patientCell.appendChild(makePatientLinkButton(entry));
-        tr.appendChild(patientCell);
-
+        tr.appendChild(makeCell(entry.patientName + " (" + entry.patientId + ")"));
         tr.appendChild(makeCell(entry.enqueuedAt, "mono"));
 
         const actCell = document.createElement("td");
@@ -465,7 +535,6 @@ function renderEmergencyQueue(entries) {
         group.appendChild(cancelBtn);
         actCell.appendChild(group);
         tr.appendChild(actCell);
-
         tbody.appendChild(tr);
     });
 }
@@ -483,11 +552,7 @@ function renderNormalQueue(entries) {
         const tr = document.createElement("tr");
         tr.appendChild(makeCell(String(index + 1), "mono"));
         tr.appendChild(makeCell("#" + entry.queueId, "mono"));
-
-        const patientCell = document.createElement("td");
-        patientCell.appendChild(makePatientLinkButton(entry));
-        tr.appendChild(patientCell);
-
+        tr.appendChild(makeCell(entry.patientName + " (" + entry.patientId + ")"));
         tr.appendChild(makeCell(entry.enqueuedAt, "mono"));
 
         const actCell = document.createElement("td");
@@ -516,7 +581,6 @@ function renderNormalQueue(entries) {
         group.appendChild(cancelBtn);
         actCell.appendChild(group);
         tr.appendChild(actCell);
-
         tbody.appendChild(tr);
     });
 }
@@ -534,46 +598,41 @@ async function loadQueues() {
     try {
         const res = await apiRequest("/api/queues");
         if (!res.ok) {
-            showStatus(res.data.message || "Failed to load queues.", "error", res.data.dsaUsed);
+            const msg = res.data.message || "Failed to load queues.";
+            recordDsaEvent(msg, "error", res.data.dsaUsed);
+            showBanner(msg, "error", res.data.dsaUsed);
             return;
         }
         cachedQueues = res.data;
         renderQueuesAll();
     } catch (_err) {
         setConnectionState(false);
-        showStatus("Cannot reach C++ server. Start server.exe and refresh http://127.0.0.1:8080.", "error", "", false);
+        showBanner("Cannot reach C++ server. Start server.exe and refresh http://127.0.0.1:8080.", "error", "");
     }
 }
 
-// Patients rendering + filters
+// ---------- Patients ----------
 function renderPatientsTable() {
     const tbody = document.getElementById("patientsTableBody");
-    const filterText = document.getElementById("directoryFilter").value.trim().toLowerCase();
-    const genderFilter = document.getElementById("directoryGenderFilter").value;
+    const meta = document.getElementById("directoryMeta");
+    const showAllBtn = document.getElementById("directoryShowAllBtn");
     clearElement(tbody);
 
-    const filtered = allPatients.filter(function (patient) {
-        const matchesGender = genderFilter === "ALL" || patient.gender === genderFilter;
-        const matchesText = !filterText ||
-            patient.patientId.toLowerCase().includes(filterText) ||
-            patient.name.toLowerCase().includes(filterText) ||
-            patient.phone.includes(filterText);
-        return matchesGender && matchesText;
-    });
+    const rows = activeLookupPatient ? [activeLookupPatient] : allPatients;
+    showAllBtn.classList.toggle("hidden", !activeLookupPatient);
 
-    document.getElementById("directoryShownCount").textContent =
-        allPatients.length === 0 ? "" : "(Showing " + filtered.length + " of " + allPatients.length + ")";
+    if (activeLookupPatient) {
+        meta.textContent = "(Lookup result: " + activeLookupPatient.patientId + ")";
+    } else {
+        meta.textContent = "(" + allPatients.length + " total)";
+    }
 
-    if (allPatients.length === 0) {
+    if (rows.length === 0) {
         tbody.appendChild(makeEmptyRow(8, "No patients registered yet."));
         return;
     }
-    if (filtered.length === 0) {
-        tbody.appendChild(makeEmptyRow(8, "No patients match the current filters."));
-        return;
-    }
 
-    filtered.forEach(function (patient) {
+    rows.forEach(function (patient) {
         const tr = document.createElement("tr");
         tr.appendChild(makeCell(patient.patientId, "mono"));
         tr.appendChild(makeCell(patient.name));
@@ -587,45 +646,22 @@ function renderPatientsTable() {
         const group = document.createElement("div");
         group.className = "action-group";
 
-        const queueBtn = document.createElement("button");
-        queueBtn.type = "button";
-        queueBtn.className = "btn btn-accent btn-small";
-        queueBtn.textContent = "Queue";
-        queueBtn.addEventListener("click", function () {
-            prefillQueueForm(patient.patientId);
-        });
-
         const editBtn = document.createElement("button");
         editBtn.type = "button";
         editBtn.className = "btn btn-secondary btn-small";
         editBtn.textContent = "Edit";
-        editBtn.addEventListener("click", function () {
-            startEditPatient(patient);
-        });
-
-        const visitBtn = document.createElement("button");
-        visitBtn.type = "button";
-        visitBtn.className = "btn btn-secondary btn-small";
-        visitBtn.textContent = "Visits";
-        visitBtn.addEventListener("click", function () {
-            openVisitHistory(patient.patientId);
-        });
+        editBtn.addEventListener("click", function () { startEditPatient(patient); });
 
         const deleteBtn = document.createElement("button");
         deleteBtn.type = "button";
         deleteBtn.className = "btn btn-danger btn-small";
         deleteBtn.textContent = "Delete";
-        deleteBtn.addEventListener("click", function () {
-            requestDeletePatient(patient.patientId);
-        });
+        deleteBtn.addEventListener("click", function () { requestDeletePatient(patient.patientId); });
 
-        group.appendChild(queueBtn);
         group.appendChild(editBtn);
-        group.appendChild(visitBtn);
         group.appendChild(deleteBtn);
         actCell.appendChild(group);
         tr.appendChild(actCell);
-
         tbody.appendChild(tr);
     });
 }
@@ -634,7 +670,9 @@ async function loadPatients() {
     try {
         const res = await apiRequest("/api/patients");
         if (!res.ok) {
-            showStatus(res.data.message || "Failed to load patients.", "error", res.data.dsaUsed);
+            const msg = res.data.message || "Failed to load patients.";
+            recordDsaEvent(msg, "error", res.data.dsaUsed);
+            showBanner(msg, "error", res.data.dsaUsed);
             return;
         }
         allPatients = res.data.patients || [];
@@ -650,11 +688,12 @@ async function loadPatients() {
         if (cachedQueues) renderQueuesAll();
     } catch (_err) {
         setConnectionState(false);
-        showStatus("Cannot reach C++ server. Start server.exe and refresh http://127.0.0.1:8080.", "error", "", false);
+        showBanner("Cannot reach C++ server. Start server.exe and refresh http://127.0.0.1:8080.", "error", "");
     }
 }
 
 function startEditPatient(patient) {
+    clearFormErrors("patientFormAlert", ["pId", "pName", "pAge", "pGender", "pPhone", "pAddress"]);
     editingPatientId = patient.patientId;
     document.getElementById("patientFormTitle").textContent = "Update Patient: " + patient.patientId;
     document.getElementById("pId").value = patient.patientId;
@@ -666,11 +705,12 @@ function startEditPatient(patient) {
     document.getElementById("pAddress").value = patient.address || "";
     document.getElementById("patientSubmitBtn").textContent = "Save Changes";
     document.getElementById("patientCancelEditBtn").classList.remove("hidden");
-    navigateTo("patientsPage", "patientFormCard");
+    document.getElementById("patientFormTitle").scrollIntoView({ behavior: "smooth", block: "center" });
     setTimeout(function () { document.getElementById("pName").focus(); }, 80);
 }
 
 function resetPatientForm() {
+    clearFormErrors("patientFormAlert", ["pId", "pName", "pAge", "pGender", "pPhone", "pAddress"]);
     editingPatientId = null;
     document.getElementById("patientForm").reset();
     document.getElementById("patientFormTitle").textContent = "Register Patient";
@@ -681,13 +721,41 @@ function resetPatientForm() {
 
 async function handlePatientSubmit(event) {
     event.preventDefault();
+    clearFormErrors("patientFormAlert", ["pId", "pName", "pAge", "pGender", "pPhone", "pAddress"]);
+    hideBanner();
+
+    const rawId = document.getElementById("pId").value;
+    const rawName = document.getElementById("pName").value;
+    const rawAge = document.getElementById("pAge").value;
+    const rawGender = document.getElementById("pGender").value;
+    const rawPhone = document.getElementById("pPhone").value;
+    const rawAddress = document.getElementById("pAddress").value;
+
+    const checks = [];
+    if (!editingPatientId) checks.push({ id: "pId", msg: validatePatientId(rawId, true) });
+    checks.push({ id: "pName", msg: validateName(rawName) });
+    checks.push({ id: "pAge", msg: validateAge(rawAge) });
+    checks.push({ id: "pGender", msg: validateGender(rawGender) });
+    checks.push({ id: "pPhone", msg: validatePhone(rawPhone) });
+
+    const invalid = checks.filter(function (c) { return Boolean(c.msg); });
+    if (invalid.length > 0) {
+        invalid.forEach(function (c) { setFieldError(c.id, c.msg); });
+        setFormAlert(
+            "patientFormAlert",
+            "Please fix " + invalid.length + " field" + (invalid.length > 1 ? "s" : "") + " highlighted below."
+        );
+        focusField(invalid[0].id);
+        return;
+    }
+
     const payload = {
-        patientId: document.getElementById("pId").value.trim(),
-        name: document.getElementById("pName").value.trim(),
-        age: document.getElementById("pAge").value.trim(),
-        gender: document.getElementById("pGender").value,
-        phone: document.getElementById("pPhone").value.trim(),
-        address: document.getElementById("pAddress").value.trim()
+        patientId: rawId.trim(),
+        name: rawName.trim(),
+        age: rawAge.trim(),
+        gender: rawGender,
+        phone: rawPhone.trim(),
+        address: rawAddress.trim()
     };
 
     try {
@@ -702,72 +770,68 @@ async function handlePatientSubmit(event) {
             });
 
         if (!res.ok) {
-            showStatus(res.data.message || "Could not save patient.", "error", res.data.dsaUsed);
+            const msg = res.data.message || "Could not save patient.";
+            const targetField = routeServerErrorToPatientField(msg);
+            if (targetField) {
+                setFieldError(targetField, msg);
+                focusField(targetField);
+            }
+            setFormAlert("patientFormAlert", msg);
+            recordDsaEvent(msg, "error", res.data.dsaUsed);
             return;
         }
-        showStatus(res.data.message, "success", res.data.dsaUsed);
+
+        activeLookupPatient = null;
+        document.getElementById("directorySearchId").value = "";
+        clearFormErrors("directoryAlert", ["directorySearchId"]);
         resetPatientForm();
+        recordDsaEvent(res.data.message, "success", res.data.dsaUsed);
+        showBanner(res.data.message, "success", res.data.dsaUsed);
         await loadPatients();
         await loadQueues();
     } catch (_err) {
         setConnectionState(false);
-        showStatus("Network error while saving patient.", "error", "");
+        setFormAlert("patientFormAlert", "Cannot reach server. Make sure server.exe is running.");
     }
 }
 
-async function handleSearchPatient(event) {
+async function handleDirectoryLookup(event) {
     event.preventDefault();
-    const id = document.getElementById("searchPatientId").value.trim();
-    const box = document.getElementById("searchResultBox");
-    clearElement(box);
+    clearFormErrors("directoryAlert", ["directorySearchId"]);
+    hideBanner();
+
+    const rawId = document.getElementById("directorySearchId").value;
+    if (!rawId.trim()) {
+        activeLookupPatient = null;
+        renderPatientsTable();
+        return;
+    }
+
+    const idError = validatePatientId(rawId, false);
+    if (idError) {
+        setFieldError("directorySearchId", idError);
+        setFormAlert("directoryAlert", idError);
+        focusField("directorySearchId");
+        return;
+    }
 
     try {
-        const res = await apiRequest("/api/patients/" + encodeURIComponent(id));
+        const res = await apiRequest("/api/patients/" + encodeURIComponent(rawId.trim()));
         if (!res.ok) {
-            box.className = "search-box empty";
-            box.textContent = res.data.message || "Patient not found.";
-            showStatus(res.data.message || "Patient not found.", "error", res.data.dsaUsed);
+            const msg = res.data.message || "Patient not found.";
+            setFieldError("directorySearchId", msg);
+            setFormAlert("directoryAlert", msg);
+            recordDsaEvent(msg, "error", res.data.dsaUsed);
             return;
         }
 
-        const p = res.data.patient;
-        box.className = "search-box";
-
-        const heading = document.createElement("strong");
-        heading.textContent = p.name + " (" + p.patientId + ")";
-        const details = document.createElement("div");
-        details.textContent = p.age + "y, " + p.gender + " • Phone: " + p.phone;
-        const addr = document.createElement("div");
-        addr.className = "hint";
-        addr.textContent = "Address: " + (p.address || "-") + " • Registered: " + (p.createdAt || "-");
-
-        const quickActions = document.createElement("div");
-        quickActions.className = "action-group";
-        quickActions.style.marginTop = "8px";
-
-        const qBtn = document.createElement("button");
-        qBtn.type = "button";
-        qBtn.className = "btn btn-accent btn-small";
-        qBtn.textContent = "Add to Queue";
-        qBtn.addEventListener("click", function () { prefillQueueForm(p.patientId); });
-
-        const vBtn = document.createElement("button");
-        vBtn.type = "button";
-        vBtn.className = "btn btn-secondary btn-small";
-        vBtn.textContent = "View Visits";
-        vBtn.addEventListener("click", function () { openVisitHistory(p.patientId); });
-
-        quickActions.appendChild(qBtn);
-        quickActions.appendChild(vBtn);
-
-        box.appendChild(heading);
-        box.appendChild(details);
-        box.appendChild(addr);
-        box.appendChild(quickActions);
-        showStatus(res.data.message, "success", res.data.dsaUsed);
+        activeLookupPatient = res.data.patient;
+        renderPatientsTable();
+        recordDsaEvent(res.data.message, "success", res.data.dsaUsed);
+        showBanner(res.data.message, "success", res.data.dsaUsed);
     } catch (_err) {
         setConnectionState(false);
-        showStatus("Network error while searching patient.", "error", "");
+        setFormAlert("directoryAlert", "Cannot reach server. Make sure server.exe is running.");
     }
 }
 
@@ -787,49 +851,89 @@ async function handleDeletePatient(patientId) {
             { method: "DELETE" }
         );
         if (!res.ok) {
-            showStatus(res.data.message || "Delete failed.", "error", res.data.dsaUsed);
+            const msg = res.data.message || "Delete failed.";
+            recordDsaEvent(msg, "error", res.data.dsaUsed);
+            showBanner(msg, "error", res.data.dsaUsed);
             return;
         }
         if (editingPatientId === patientId) resetPatientForm();
-        showStatus(res.data.message, "success", res.data.dsaUsed);
+        if (activeLookupPatient && activeLookupPatient.patientId === patientId) {
+            activeLookupPatient = null;
+            document.getElementById("directorySearchId").value = "";
+        }
+        recordDsaEvent(res.data.message, "success", res.data.dsaUsed);
+        showBanner(res.data.message, "success", res.data.dsaUsed);
         await loadPatients();
         await loadQueues();
     } catch (_err) {
         setConnectionState(false);
-        showStatus("Network error while deleting patient.", "error", "");
+        showBanner("Cannot reach server while deleting patient.", "error", "");
     }
 }
 
-// Queue actions
+// ---------- Queue Actions ----------
 async function handleEnqueue(event) {
     event.preventDefault();
-    const patientId = document.getElementById("queuePatientId").value.trim();
+    clearFormErrors("enqueueFormAlert", ["queuePatientId", "queuePriority", "queueSymptoms"]);
+    hideBanner();
+
+    const rawId = document.getElementById("queuePatientId").value;
     const queueType = document.getElementById("queueType").value;
-    const symptoms = document.getElementById("queueSymptoms").value.trim();
-    const priority = Number(document.getElementById("queuePriority").value);
+    const rawSymptoms = document.getElementById("queueSymptoms").value;
+    const rawPriority = document.getElementById("queuePriority").value;
+
+    const checks = [
+        { id: "queuePatientId", msg: validatePatientId(rawId, false) },
+        { id: "queueSymptoms", msg: validateSymptoms(rawSymptoms) }
+    ];
+    if (queueType === "EMERGENCY") {
+        checks.push({ id: "queuePriority", msg: validatePriority(rawPriority) });
+    }
+
+    const invalid = checks.filter(function (c) { return Boolean(c.msg); });
+    if (invalid.length > 0) {
+        invalid.forEach(function (c) { setFieldError(c.id, c.msg); });
+        setFormAlert(
+            "enqueueFormAlert",
+            "Please fix " + invalid.length + " field" + (invalid.length > 1 ? "s" : "") + " highlighted below."
+        );
+        focusField(invalid[0].id);
+        return;
+    }
 
     const path = queueType === "EMERGENCY" ? "/api/queue/emergency" : "/api/queue/normal";
     const payload = queueType === "EMERGENCY"
-        ? { patientId: patientId, priority: priority, symptoms: symptoms }
-        : { patientId: patientId, symptoms: symptoms };
+        ? { patientId: rawId.trim(), priority: Number(rawPriority), symptoms: rawSymptoms.trim() }
+        : { patientId: rawId.trim(), symptoms: rawSymptoms.trim() };
 
     try {
         const res = await apiRequest(path, { method: "POST", body: JSON.stringify(payload) });
         if (!res.ok) {
-            showStatus(res.data.message || "Could not enqueue patient.", "error", res.data.dsaUsed);
+            const msg = res.data.message || "Could not enqueue patient.";
+            const targetField = routeServerErrorToQueueField(msg);
+            if (targetField) {
+                setFieldError(targetField, msg);
+                focusField(targetField);
+            }
+            setFormAlert("enqueueFormAlert", msg);
+            recordDsaEvent(msg, "error", res.data.dsaUsed);
             return;
         }
-        showStatus(res.data.message, "success", res.data.dsaUsed);
         document.getElementById("queueSymptoms").value = "";
+        recordDsaEvent(res.data.message, "success", res.data.dsaUsed);
+        showBanner(res.data.message, "success", res.data.dsaUsed);
         await loadQueues();
     } catch (_err) {
         setConnectionState(false);
-        showStatus("Network error while adding to queue.", "error", "");
+        setFormAlert("enqueueFormAlert", "Cannot reach server. Make sure server.exe is running.");
     }
 }
 
 async function handleServeNext(event) {
     event.preventDefault();
+    clearFormErrors("serveFormAlert", ["serveDiagnosis"]);
+    hideBanner();
+
     const diagnosis = document.getElementById("serveDiagnosis").value.trim();
     try {
         const res = await apiRequest("/api/queue/serve", {
@@ -837,15 +941,18 @@ async function handleServeNext(event) {
             body: JSON.stringify({ diagnosis: diagnosis })
         });
         if (!res.ok) {
-            showStatus(res.data.message || "Could not serve next patient.", "error", res.data.dsaUsed);
+            const msg = res.data.message || "Could not serve next patient.";
+            setFormAlert("serveFormAlert", msg);
+            recordDsaEvent(msg, "error", res.data.dsaUsed);
             return;
         }
         document.getElementById("serveDiagnosis").value = "";
-        showStatus(res.data.message, "success", res.data.dsaUsed);
+        recordDsaEvent(res.data.message, "success", res.data.dsaUsed);
+        showBanner(res.data.message, "success", res.data.dsaUsed);
         await loadQueues();
     } catch (_err) {
         setConnectionState(false);
-        showStatus("Network error while serving patient.", "error", "");
+        setFormAlert("serveFormAlert", "Cannot reach server. Make sure server.exe is running.");
     }
 }
 
@@ -856,20 +963,23 @@ async function handleEscalate(queueId, newPriority) {
             body: JSON.stringify({ priority: newPriority })
         });
         if (!res.ok) {
-            showStatus(res.data.message || "Priority update failed.", "error", res.data.dsaUsed);
+            const msg = res.data.message || "Priority update failed.";
+            recordDsaEvent(msg, "error", res.data.dsaUsed);
+            showBanner(msg, "error", res.data.dsaUsed);
             return;
         }
-        showStatus(res.data.message, "success", res.data.dsaUsed);
+        recordDsaEvent(res.data.message, "success", res.data.dsaUsed);
+        showBanner(res.data.message, "success", res.data.dsaUsed);
         await loadQueues();
     } catch (_err) {
         setConnectionState(false);
-        showStatus("Network error while updating priority.", "error", "");
+        showBanner("Cannot reach server while updating priority.", "error", "");
     }
 }
 
 function requestCancelQueue(queueId, patientId) {
     openConfirmModal(
-        "Cancel Queue Entry #" + queueId,
+        "Cancel Ticket #" + queueId,
         "Remove waiting entry #" + queueId + " for " + patientId + "? Their patient record and visit history remain safe.",
         "Cancel Entry",
         function () { handleCancelQueue(queueId); }
@@ -880,32 +990,48 @@ async function handleCancelQueue(queueId) {
     try {
         const res = await apiRequest("/api/queue/" + queueId, { method: "DELETE" });
         if (!res.ok) {
-            showStatus(res.data.message || "Cancel failed.", "error", res.data.dsaUsed);
+            const msg = res.data.message || "Cancel failed.";
+            recordDsaEvent(msg, "error", res.data.dsaUsed);
+            showBanner(msg, "error", res.data.dsaUsed);
             return;
         }
-        showStatus(res.data.message, "success", res.data.dsaUsed);
+        recordDsaEvent(res.data.message, "success", res.data.dsaUsed);
+        showBanner(res.data.message, "success", res.data.dsaUsed);
         await loadQueues();
     } catch (_err) {
         setConnectionState(false);
-        showStatus("Network error while cancelling queue entry.", "error", "");
+        showBanner("Cannot reach server while cancelling queue entry.", "error", "");
     }
 }
 
-// Visit history
+// ---------- Visit History ----------
 async function loadVisitHistory(rawId) {
-    const id = rawId.trim();
+    clearFormErrors("historyFormAlert", ["historyPatientId"]);
+    hideBanner();
+
     const infoBox = document.getElementById("historyPatientInfo");
     const statsRow = document.getElementById("historyStatsRow");
     const tbody = document.getElementById("historyTableBody");
-    clearElement(tbody);
 
+    const idError = validatePatientId(rawId, false);
+    if (idError) {
+        setFieldError("historyPatientId", idError);
+        setFormAlert("historyFormAlert", idError);
+        focusField("historyPatientId");
+        return;
+    }
+
+    clearElement(tbody);
     try {
-        const res = await apiRequest("/api/patients/" + encodeURIComponent(id) + "/visits");
+        const res = await apiRequest("/api/patients/" + encodeURIComponent(rawId.trim()) + "/visits");
         if (!res.ok) {
+            const msg = res.data.message || "No history found.";
             infoBox.classList.add("hidden");
             statsRow.classList.add("hidden");
-            tbody.appendChild(makeEmptyRow(5, res.data.message || "No history found."));
-            showStatus(res.data.message || "Patient not found.", "error", res.data.dsaUsed);
+            tbody.appendChild(makeEmptyRow(5, msg));
+            setFieldError("historyPatientId", msg);
+            setFormAlert("historyFormAlert", msg);
+            recordDsaEvent(msg, "error", res.data.dsaUsed);
             return;
         }
 
@@ -932,21 +1058,21 @@ async function loadVisitHistory(rawId) {
             visits.forEach(function (visit) {
                 const tr = document.createElement("tr");
                 tr.appendChild(makeCell("#" + visit.visitId, "mono"));
-
                 const typeCell = document.createElement("td");
                 typeCell.appendChild(makePriorityBadge(visit.visitType, visit.priorityLevel));
                 tr.appendChild(typeCell);
-
                 tr.appendChild(makeCell(visit.symptoms));
                 tr.appendChild(makeCell(visit.diagnosis || "-"));
                 tr.appendChild(makeCell(visit.visitedAt || "-", "mono"));
                 tbody.appendChild(tr);
             });
         }
-        showStatus("Loaded " + visits.length + " visit(s) for " + p.patientId + ".", "success", res.data.dsaUsed);
+        const msg = "Loaded " + visits.length + " visit(s) for " + p.patientId + ".";
+        recordDsaEvent(msg, "success", res.data.dsaUsed);
+        showBanner(msg, "success", res.data.dsaUsed);
     } catch (_err) {
         setConnectionState(false);
-        showStatus("Network error while loading visit history.", "error", "");
+        setFormAlert("historyFormAlert", "Cannot reach server. Make sure server.exe is running.");
     }
 }
 
@@ -954,106 +1080,49 @@ async function handleReloadFromDB() {
     try {
         const res = await apiRequest("/api/reload", { method: "POST" });
         if (!res.ok) {
-            showStatus(res.data.message || "Reload failed.", "error", res.data.dsaUsed);
+            const msg = res.data.message || "Reload failed.";
+            recordDsaEvent(msg, "error", res.data.dsaUsed);
+            showBanner(msg, "error", res.data.dsaUsed);
             return;
         }
-        showStatus(res.data.message, "success", res.data.dsaUsed);
+        activeLookupPatient = null;
+        document.getElementById("directorySearchId").value = "";
+        clearFormErrors("directoryAlert", ["directorySearchId"]);
+        recordDsaEvent(res.data.message, "success", res.data.dsaUsed);
+        showBanner(res.data.message, "success", res.data.dsaUsed);
         await loadPatients();
         await loadQueues();
     } catch (_err) {
         setConnectionState(false);
-        showStatus("Network error while reloading database.", "error", "");
+        showBanner("Cannot reach server while reloading database.", "error", "");
     }
 }
 
-// Wire events
+// ---------- Wire Events ----------
 document.addEventListener("DOMContentLoaded", function () {
-    // Sidebar navigation & mobile drawer
     document.querySelectorAll(".nav-item").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-            navigateTo(btn.dataset.page);
-        });
+        btn.addEventListener("click", function () { navigateTo(btn.dataset.page); });
     });
 
     document.getElementById("mobileMenuBtn").addEventListener("click", function () {
-        const isOpen = document.getElementById("sidebar").classList.contains("open");
-        setSidebarOpen(!isOpen);
+        setSidebarOpen(!document.getElementById("sidebar").classList.contains("open"));
     });
     document.getElementById("sidebarBackdrop").addEventListener("click", function () {
         setSidebarOpen(false);
     });
 
-    // Cross-page jump links
-    document.querySelectorAll("[data-jump-page]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-            navigateTo(btn.dataset.jumpPage, btn.dataset.jumpTarget);
-        });
-    });
-
-    // In-page quick-jump pills
-    document.querySelectorAll(".subnav-pill").forEach(function (pill) {
-        pill.addEventListener("click", function () {
-            const target = document.getElementById(pill.dataset.scroll);
-            if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
-        });
-    });
-
-    // Page header actions
     document.getElementById("sidebarReloadBtn").addEventListener("click", handleReloadFromDB);
-    document.getElementById("ovReloadBtn").addEventListener("click", function () {
-        loadPatients().then(loadQueues);
-    });
-    document.getElementById("ovNewPatientBtn").addEventListener("click", function () {
-        resetPatientForm();
-        navigateTo("patientsPage", "patientFormCard");
-        setTimeout(function () { document.getElementById("pId").focus(); }, 80);
-    });
-    document.getElementById("ovServeJumpBtn").addEventListener("click", function () {
-        navigateTo("queuesPage");
-    });
-    document.getElementById("ovNextServeBtn").addEventListener("click", function () {
-        navigateTo("queuesPage", "nextServeCard");
-        setTimeout(function () { document.getElementById("serveDiagnosis").focus(); }, 80);
-    });
-    document.getElementById("ovQuickEnqueueBtn").addEventListener("click", function () {
-        prefillQueueForm("", "NORMAL");
-    });
-
-    document.getElementById("qRefreshBtn").addEventListener("click", loadQueues);
-    document.getElementById("qAddNormalBtn").addEventListener("click", function () {
-        prefillQueueForm("", "NORMAL");
-    });
-    document.getElementById("qAddEmergencyBtn").addEventListener("click", function () {
-        prefillQueueForm("", "EMERGENCY");
-    });
-
-    document.getElementById("pRefreshBtn").addEventListener("click", loadPatients);
-    document.getElementById("pSearchJumpBtn").addEventListener("click", function () {
-        navigateTo("patientsPage", "searchCard");
-        setTimeout(function () { document.getElementById("searchPatientId").focus(); }, 80);
-    });
-    document.getElementById("pNewBtn").addEventListener("click", function () {
-        resetPatientForm();
-        navigateTo("patientsPage", "patientFormCard");
-        setTimeout(function () { document.getElementById("pId").focus(); }, 80);
-    });
-
-    document.getElementById("hBackPatientsBtn").addEventListener("click", function () {
-        navigateTo("patientsPage");
-    });
-    document.getElementById("hPrintBtn").addEventListener("click", function () {
-        window.print();
-    });
-
-    document.getElementById("aReloadBtn").addEventListener("click", handleReloadFromDB);
+    document.getElementById("dismissStatusBtn").addEventListener("click", hideBanner);
+    document.getElementById("hPrintBtn").addEventListener("click", function () { window.print(); });
     document.getElementById("aClearLogBtn").addEventListener("click", function () {
         activityLog = [];
-        renderActivityLogs();
+        renderActivityLog();
     });
 
-    // Queue type toggle & emergency priority filter chips
     document.getElementById("queueType").addEventListener("change", function (event) {
-        document.getElementById("priorityField").classList.toggle("hidden", event.target.value !== "EMERGENCY");
+        const isEm = event.target.value === "EMERGENCY";
+        document.getElementById("priorityField").classList.toggle("hidden", !isEm);
+        if (!isEm) setFieldError("queuePriority", "");
     });
 
     document.querySelectorAll(".filter-chip").forEach(function (chip) {
@@ -1072,11 +1141,13 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     });
 
-    // Banner, filters & modal
-    document.getElementById("dismissStatusBtn").addEventListener("click", hideStatus);
-    document.getElementById("directoryFilter").addEventListener("input", renderPatientsTable);
-    document.getElementById("directoryGenderFilter").addEventListener("change", renderPatientsTable);
     document.getElementById("patientCancelEditBtn").addEventListener("click", resetPatientForm);
+    document.getElementById("directoryShowAllBtn").addEventListener("click", function () {
+        activeLookupPatient = null;
+        document.getElementById("directorySearchId").value = "";
+        clearFormErrors("directoryAlert", ["directorySearchId"]);
+        renderPatientsTable();
+    });
 
     document.getElementById("confirmCancelBtn").addEventListener("click", closeConfirmModal);
     document.getElementById("confirmOkBtn").addEventListener("click", function () {
@@ -1094,9 +1165,77 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     });
 
-    // Form submissions
+    // Live inline validation across every form
+    bindLiveValidation(
+        "pId",
+        function (v) { return validatePatientId(v, true); },
+        function (v) {
+            const t = v.trim();
+            if (!t) return "";
+            if (/\s/.test(t)) return "Patient ID cannot contain spaces.";
+            if (t.length > 32) return "Max 32 characters (currently " + t.length + ").";
+            if (!/^[A-Za-z0-9_-]+$/.test(t)) return "Only letters, digits, hyphens (-), or underscores (_) allowed.";
+            if (!editingPatientId && patientsById[t.toUpperCase()]) {
+                return "Patient ID " + t.toUpperCase() + " already exists.";
+            }
+            return "";
+        }
+    );
+    bindLiveValidation(
+        "pName",
+        validateName,
+        function (v) {
+            const t = v.trim();
+            if (!t) return "";
+            if (!/^[A-Za-z .'-]+$/.test(t)) return "Letters only (spaces, dots, hyphens, or apostrophes allowed).";
+            return "";
+        }
+    );
+    bindLiveValidation(
+        "pAge",
+        validateAge,
+        function (v) {
+            const t = v.trim();
+            if (!t) return "";
+            if (!/^\d+$/.test(t)) return "Whole numbers only (no letters, decimals, or minus signs).";
+            if (Number(t) > 130) return "Age must be between 0 and 130 (entered " + t + ").";
+            return "";
+        }
+    );
+    bindLiveValidation(
+        "pPhone",
+        validatePhone,
+        function (v) {
+            const t = v.trim();
+            if (!t) return "";
+            if (/\D/.test(t)) return "Digits only (0-9). Remove letters, spaces, or symbols.";
+            if (t.length > 10) return "Must be exactly 10 digits (currently " + t.length + ").";
+            return "";
+        }
+    );
+    document.getElementById("pGender").addEventListener("change", function (event) {
+        const msg = validateGender(event.target.value);
+        setFieldError("pGender", msg);
+        if (!msg) clearAlertIfNoFieldErrors("pGender");
+    });
+
+    bindLiveValidation(
+        "queuePatientId",
+        function (v) { return validatePatientId(v, false); },
+        function (v) {
+            const t = v.trim();
+            if (!t) return "";
+            if (/\s/.test(t) || !/^[A-Za-z0-9_-]{1,32}$/.test(t)) return validatePatientId(v, false);
+            return "";
+        }
+    );
+    bindLiveValidation("queueSymptoms", validateSymptoms, null);
+    bindLiveValidation("directorySearchId", function (v) { return v.trim() ? validatePatientId(v, false) : ""; }, null);
+    bindLiveValidation("historyPatientId", function (v) { return validatePatientId(v, false); }, null);
+
+    // Form submit listeners
     document.getElementById("patientForm").addEventListener("submit", handlePatientSubmit);
-    document.getElementById("searchForm").addEventListener("submit", handleSearchPatient);
+    document.getElementById("directorySearchForm").addEventListener("submit", handleDirectoryLookup);
     document.getElementById("enqueueForm").addEventListener("submit", handleEnqueue);
     document.getElementById("serveForm").addEventListener("submit", handleServeNext);
     document.getElementById("historyForm").addEventListener("submit", function (event) {
@@ -1104,7 +1243,6 @@ document.addEventListener("DOMContentLoaded", function () {
         loadVisitHistory(document.getElementById("historyPatientId").value);
     });
 
-    // Initial load: patients first so Next Patient cards include age/gender immediately.
-    renderActivityLogs();
+    renderActivityLog();
     loadPatients().then(loadQueues);
 });
